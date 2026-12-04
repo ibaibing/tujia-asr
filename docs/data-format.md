@@ -37,6 +37,10 @@ refs = [vocab[i] for i in ids]
 - **v0.4** — 933 entries: blank plus 932 **toneless** syllables. Tone is not in
   the vocabulary; a separate 4-class head predicts `21 / 35 / 53 / 55` at each
   syllable's peak frame. See `releases/tujia-ctc-v0.4.md`.
+- **v0.6** — same 933-entry inventory as v0.4, and the same head architecture.
+  The checkpoint carries `pad_sec = 0.2` and `default_blank_bias = 1.5`; audio
+  is padded with 200 ms of silence on each side before feature extraction.
+  See `releases/tujia-ctc-v0.6.md`.
 
 The label set and its ordering are packaged with each release; do not substitute a
 vocabulary from the other version.

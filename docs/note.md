@@ -2,16 +2,17 @@
 
 > 技术与使用说明 · 2026-11
 > 面向：技术 / 非技术 / 语言学 / 土家语爱好者 / AI 爱好者
-> 版本：tujia-asr 1.1.0 · tujia-ctc v0.4（下文 v0.3 的对比保留为背景）
+> 版本：tujia-asr 1.2.0 · tujia-ctc v0.6（下文 v0.3 / v0.4 的对比保留为背景）
 
 先给结论：**tujia-asr 不是一个语音模型，而是一套把「语音模型输出」加工成可用文本的工程管线。** 其中负责「听音」的部分是一个 CTC 模型，它只占整套系统的三分之一；剩下三分之二——音节怎么切、声调怎么定、哪些词敢给释义、句子在哪里断——全部由规则和解码完成。
 
-> **v0.4 速览**：输出头改为 932 个去调音节 + 独立四调头；在 840 条田野测试集上音节 SER 0.2132、调 SER 0.2054、联合带调 SER 0.3543。测试按词条划分、说话人在训练集中出现过，因此这不是“未见说话人”分数。
+> **v0.6 速览**：沿用 932 个去调音节 + 独立四调头，训练切片统一为前后各 ≥200 ms 静音，推理也补同样的静音；默认输出密度 `blank_bias=1.5`。在 840 条田野测试集上音节 SER 0.2013、删除率 1.01%；不补静音时 SER 0.2174。测试按词条划分、说话人在训练集中出现过，因此这不是“未见说话人”分数。
 
 | 指标 | 数值 | 含义 |
 |---|---|---|
 | 932 + 4 | 932 个去调音节类别，外加 4 个调类（独立的调头） |
-| 0.213 | v0.4 田野测试集上的音节错误率（SER），越低越好 |
+| 0.201 | v0.6 田野测试集上的音节错误率（SER），越低越好 |
+| 200 ms | 训练与推理两端补的静音长度，必须一致 |
 | 4 | 模型区分的调值：21 / 35 / 53 / 55 |
 
 ---
@@ -45,7 +46,7 @@ GUI 上那行「其中 16 个置信度偏低（标黄，建议人工核对）」
 flowchart TB
   A["音频 16 kHz"] --> B
   subgraph M["声学模型 · 不是 tujia-asr"]
-    B["XLSR-53 编码器"] --> C["CTC 头 · tujia-ctc-v0.4"]
+    B["XLSR-53 编码器"] --> C["CTC 头 · tujia-ctc-v0.6"]
   end
   subgraph T["tujia-asr · 解码与工程层"]
     D["音节切分 + 声调"] --> E["词层 + 标点"]
@@ -165,7 +166,7 @@ v0.2 到 v0.3 是一次只针对「带调音节」的扩容。两者在同一批
 
 **做不到**
 
-- **不会给出 100% 正确的转写**：音节错误率约 27%
+- **不会给出 100% 正确的转写**：音节错误率约 20%
 - 不覆盖南部方言：模型只训过北部方言
 - 词表外的词不猜、不释义，宁可留空
 - 不区分同音词，不做句法分析、不做翻译
@@ -185,7 +186,7 @@ v0.2 到 v0.3 是一次只针对「带调音节」的扩容。两者在同一批
 https://modelscope.cn/studios/TujiaNLP/tujia-asr-demo
 
 # 本地（模型目录指向本地权重，不联网）
-TUJIA_CTC_DIR=/path/to/tujia-ctc-0.3/model \
+TUJIA_CTC_DIR=/path/to/tujia-ctc-0.6/model \
 TUJIA_ENC_DIR=/path/to/tujia-xlsr53-v03f \
 python3 space/app.py
 ```
@@ -249,9 +250,9 @@ tujia-asr speech.wav --blank-bias 1.5 --json out.json
 
 | 资产 | 位置 | 说明 |
 |---|---|---|
-| 推理代码 | [github.com/ibaibing/tujia-asr](https://github.com/ibaibing/tujia-asr) | PyPI 包 `tujia-asr`，当前 1.1.0 |
+| 推理代码 | [github.com/ibaibing/tujia-asr](https://github.com/ibaibing/tujia-asr) | PyPI 包 `tujia-asr`，当前 1.2.0 |
 | 代码镜像 | [gitee.com/xbaibing/tujia-asr](https://gitee.com/xbaibing/tujia-asr) | 国内访问 |
-| CTC 头 | `TujiaNLP/tujia-ctc-v0.4` | 932 类去调音节 + 四调头，约 19 MB |
+| CTC 头 | `TujiaNLP/tujia-ctc-v0.6` | 932 类去调音节 + 四调头，约 19 MB；推理补 200 ms 静音 |
 | 编码器 | `TujiaNLP/tujia-xlsr53-v03f` | 约 1.26 GB |
 | 在线演示 | [创空间 tujia-asr-demo](https://modelscope.cn/studios/TujiaNLP/tujia-asr-demo) | 线上升级后为当前界面 |
 | 训练数据 | 不公开 | 训练代码与语料不对外发布，发布包只含推理 |
@@ -262,9 +263,9 @@ tujia-asr speech.wav --blank-bias 1.5 --json out.json
 
 1. ibaibing, tujia-asr — 推理管线与命令行文档。 <https://github.com/ibaibing/tujia-asr>
 2. Gitee 镜像 — tujia-asr（代码与文档，国内访问）。 <https://gitee.com/xbaibing/tujia-asr>
-3. tujia-ctc v0.4 发布说明 — 932 类去调音节 + 四调头与测试集指标。 <https://github.com/ibaibing/tujia-asr/blob/main/releases/tujia-ctc-v0.4.md>
+3. tujia-ctc v0.6 发布说明 — 932 类去调音节 + 四调头、200 ms 静音与测试集指标。 <https://github.com/ibaibing/tujia-asr/blob/main/releases/tujia-ctc-v0.6.md>
 4. ModelScope 创空间 — 在线转写演示。 <https://modelscope.cn/studios/TujiaNLP/tujia-asr-demo>
-5. ModelScope 模型 — tujia-ctc-v0.4 与 tujia-xlsr53-v03f。 <https://modelscope.cn/models/TujiaNLP/tujia-ctc-v0.4>
-6. Hugging Face 模型 — tujia-ctc-v0.4（CTC 头）。 <https://huggingface.co/TujiaNLP/tujia-ctc-v0.4>
+5. ModelScope 模型 — tujia-ctc-v0.6 与 tujia-xlsr53-v03f。 <https://modelscope.cn/models/TujiaNLP/tujia-ctc-v0.6>
+6. Hugging Face 模型 — tujia-ctc-v0.6（CTC 头）。 <https://huggingface.co/TujiaNLP/tujia-ctc-v0.6>
 7. Hugging Face 模型 — tujia-xlsr53-v03f（编码器）。 <https://huggingface.co/TujiaNLP/tujia-xlsr53-v03f>
-8. PyPI — tujia-asr 1.1.0。 <https://pypi.org/project/tujia-asr/>
+8. PyPI — tujia-asr 1.2.0。 <https://pypi.org/project/tujia-asr/>

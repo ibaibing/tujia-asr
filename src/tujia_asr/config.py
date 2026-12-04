@@ -21,6 +21,7 @@ output.  The open core vocabulary shipped with ``tujia-nlp`` is loaded by
 default; ``--dict`` / ``TUJIA_DICTS`` rows are appended after it, and
 ``TUJIA_NO_DEFAULT_DICT=1`` turns the built-in one off.
 """
+from __future__ import annotations
 
 import json
 import os
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_FRONTEND = "ctc"
-SUPPORTED_MODEL = "tujia-ctc-v0.4"
+SUPPORTED_MODEL = "tujia-ctc-v0.6"
 
 
 @dataclass
@@ -42,7 +43,8 @@ class Settings:
     tone_bank: str = ""
     audio_root: str = ""
     audio_py: str = ""
-    blank_bias: float = 0.0
+    # None = 未指定，使用权重自带的推荐值（v0.6 为 1.5，旧版为 0.0）。
+    blank_bias: float | None = None
     asr_mode: str = "none"
     asr_endpoint: str = ""
     asr_model: str = ""
@@ -70,10 +72,11 @@ class Settings:
         if not no_default:
             no_default = bool(cfg.get("no_default_dict"))
 
+        raw_bias = pick("TUJIA_BLANK_BIAS", cfg.get("blank_bias"), None)
         try:
-            blank_bias = float(pick("TUJIA_BLANK_BIAS", cfg.get("blank_bias"), 0) or 0)
+            blank_bias = None if raw_bias in (None, "") else float(raw_bias)
         except (TypeError, ValueError):
-            blank_bias = 0.0
+            blank_bias = None
 
         return cls(
             ckpt=str(pick("TUJIA_CTC_CKPT", cfg.get("ckpt"))),

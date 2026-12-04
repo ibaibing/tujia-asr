@@ -56,8 +56,9 @@ python -c "import tujia_asr; print(tujia_asr.__version__)"
 
 | File | Source |
 | --- | --- |
-| `tujia-ctc-v0.4.pt` | GitHub Releases → `tujia-ctc-0.4.tar.gz` → `model/` |
+| `tujia-ctc-v0.6.pt` | GitHub Releases → `tujia-ctc-0.6.tar.gz` → `model/` (current, 200 ms padding) |
 | `tujia-xlsr53-v03f/` | Hugging Face or ModelScope `TujiaNLP/tujia-xlsr53-v03f` |
+| `tujia-ctc-v0.4.pt` | previous release (`tujia-ctc-0.4.tar.gz`), same inventory, no padding |
 | `tujia-ctc-v0.3.pt` | older release (`tujia-ctc-0.3.tar.gz`), same encoder |
 | `tujia-ctc-v0.1.pt` | `tujia-ctc-0.1.tar.gz` → `model/` (toneless) |
 
@@ -75,7 +76,7 @@ tujia-xlsr53-v03f/
 Point the package at both:
 
 ```bash
-export TUJIA_CTC_CKPT=/path/to/tujia-ctc-v0.4.pt
+export TUJIA_CTC_CKPT=/path/to/tujia-ctc-v0.6.pt
 export TUJIA_XLSR=/path/to/tujia-xlsr53-v03f
 ```
 
@@ -108,7 +109,10 @@ silence automatically (`--seg` / `--search`).
 
 ### Fewer dropped syllables (`--blank-bias`)
 
-v0.4 keeps the default at `0.0`: its deletion rate is already 0.6%, and raising
+v0.6 ships `default_blank_bias = 1.5` and pads 200 ms of silence at both ends
+(the same condition as training). On the padded test set this gives 20.13%
+syllable SER with a 1.01% deletion rate; `--blank-bias 0` gives 19.62% SER with
+1.33% deletions. v0.4 keeps `0.0`: its deletion rate is already low and raising
 the bias would add spurious syllables instead of recovering missing ones.
 
 The knob still matters for **v0.3**, which was conservative: on the 353-clip
@@ -121,7 +125,7 @@ substitutions:
 - `1.5` — deletions 41% → 27%, length 0.62 → 0.80, SER +1.6 points
 
 `TUJIA_BLANK_BIAS` sets the same value from the environment. The numbers above
-come from a v0.3 sweep and do not apply to v0.4.
+come from a v0.3 sweep and do not apply to v0.4 / v0.6.
 
 ---
 
@@ -144,7 +148,7 @@ tujia-asr audio.wav --dict lexicon.jsonl --json out.json
 Windows (PowerShell):
 
 ```powershell
-$env:TUJIA_CTC_CKPT = "C:\models\tujia-ctc-v0.4.pt"
+$env:TUJIA_CTC_CKPT = "C:\models\tujia-ctc-v0.6.pt"
 $env:TUJIA_XLSR = "C:\models\tujia-xlsr53-v03f"
 tujia-asr audio.wav --dict lexicon.jsonl
 ```
@@ -287,7 +291,7 @@ python3 -m venv .venv && source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
-# encoder (v0.4 / v0.3)
+# encoder (v0.6 / v0.4 / v0.3)
 ./fetch_encoder.sh ./models
 
 # decode
@@ -313,7 +317,7 @@ Archive `infer.py` flags: `--json`, `--start`, `--duration`, `--device`,
 
 ## 11. What the labels mean
 
-v0.4 emits 932 toneless syllables plus blank; a separate head supplies the tone
+v0.6 and v0.4 emit 932 toneless syllables plus blank; a separate head supplies the tone
 (`21 / 35 / 53 / 55`), and the package combines the two into units such as
 `la35`. v0.3 and v0.2 carry the tone inside the label. There is no word
 segmentation, translation or punctuation inside the model itself; the package

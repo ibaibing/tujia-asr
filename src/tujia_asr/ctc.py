@@ -125,10 +125,18 @@ class CtcFront:
         # v0.3 在弱音与连读处过量输出 blank：held-out 上删除率 41%、输出长度只有
         # 参考的 62%。压一压 blank 的 logit 可以把「丢字」换成可校对的可疑音节，
         # 代价是替换率上升。1.0 是 SER 基本无损的拐点，1.5 更偏「宁错不删」。
+        # v0.6 的推荐值写在权重里（default_blank_bias=1.5）；未显式指定时用它，
+        # 旧权重没有这个字段，行为仍是 0.0。
+        self.default_blank_bias = float(ck.get("default_blank_bias") or 0.0)
+        env_bias = os.environ.get("TUJIA_BLANK_BIAS")
         try:
-            self.blank_bias = float(os.environ.get("TUJIA_BLANK_BIAS") or 0.0)
+            self.blank_bias = (self.default_blank_bias if env_bias in (None, "")
+                               else float(env_bias))
         except ValueError:
-            self.blank_bias = 0.0
+            self.blank_bias = self.default_blank_bias
+        # v0.6 训练数据两端各带 >=200 ms 静音；推理必须对齐这个条件。
+        # 旧权重没有 pad_sec，保持原样。
+        self.pad_sec = float(ck.get("pad_sec") or 0.0)
         if self.arch in ("xlsr_head", "xlsr_head_tone"):
             from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
 
@@ -144,7 +152,7 @@ class CtcFront:
                 raise FileNotFoundError(
                     f"编码器目录不存在：{self.xlsr_path}\n"
                     "下载 TujiaNLP/tujia-xlsr53-v03f（Hugging Face / ModelScope），"
-                    "再指向该目录。v0.4 不能用原始 XLSR-53 权重替代。"
+                    "再指向该目录。v0.4 / v0.6 不能用原始 XLSR-53 权重替代。"
                 )
             self.feat = Wav2Vec2FeatureExtractor.from_pretrained(self.xlsr_path)
             self.encoder = Wav2Vec2Model.from_pretrained(self.xlsr_path).to(self.device).eval()
@@ -176,7 +184,7 @@ class CtcFront:
         if not str(ckpt).strip():
             raise FileNotFoundError(
                 "未找到 CTC 权重：请用 --ckpt 或 TUJIA_CTC_CKPT 指向 "
-                "tujia-ctc-v0.4.pt（见 https://github.com/ibaibing/tujia-asr/releases）"
+                "tujia-ctc-v0.6.pt（见 https://github.com/ibaibing/tujia-asr/releases）"
             )
         ckpt = str(Path(ckpt).expanduser())
         if not Path(ckpt).is_file():
@@ -207,6 +215,10 @@ class CtcFront:
     def features(self, path, offset=None, duration=None):
         """XLSR front-end: waveform -> (T, 1024) frame features."""
         t = self.read_wav(path, offset, duration)
+        if self.pad_sec:
+            n = int(round(self.pad_sec * SR))
+            sil = torch.zeros(n, dtype=t.dtype, device=t.device)
+            t = torch.cat([sil, t, sil])
         inp = self.feat(t.cpu().numpy(), sampling_rate=SR, return_tensors="pt")
         with torch.no_grad():
             h = self.encoder(inp.input_values.to(self.device)).last_hidden_state
@@ -270,6 +282,9 @@ class CtcFront:
         if not toks:
             return []
         fs = self.frame_sec
+        pad = self.pad_sec
+        # Frame times include the leading pad; the real window is [offset, offset+dur].
+        end = offset + (duration if duration else x.shape[0] * fs - 2 * pad)
         peaks = [t[1] for t in toks]
         out = []
         for i, (tid, f0, f1, score, tone_id, tone_conf) in enumerate(toks):
@@ -278,7 +293,8 @@ class CtcFront:
             tconf = round(float(tone_conf), 3)
             lo = 0.0 if i == 0 else (peaks[i - 1] + peaks[i]) / 2.0 * fs
             hi = (peaks[i] + peaks[i + 1]) / 2.0 * fs if i + 1 < len(toks) else (f1 + 1) * fs
-            lo, hi = offset + lo, offset + min(hi, x.shape[0] * fs)
+            lo, hi = offset + lo - pad, offset + min(hi, x.shape[0] * fs) - pad
+            lo, hi = max(lo, offset), min(hi, end)
             if hi <= lo:
                 hi = lo + fs
             # The midpoint rule above grows without bound when the next spike is
@@ -287,7 +303,7 @@ class CtcFront:
             # blocked syllable grouping (MAX_DUR) and inflated every coverage
             # statistic. A syllable cannot be wider than PEAK_PAD_SEC each side
             # of its own peak.
-            peak_t = offset + peaks[i] * fs
+            peak_t = offset + peaks[i] * fs - pad
             lo = max(lo, peak_t - PEAK_PAD_SEC)
             hi = min(hi, peak_t + PEAK_PAD_SEC)
             if relative:  # window-relative; _scale_and_merge shifts it later
@@ -323,7 +339,8 @@ def lattice(wav, seg=10.0, search=2.0, settings=None, ckpt=None, device="auto",
     wav = str(Path(wav).expanduser().resolve())
     dur = duration_of(wav)
     front = CtcFront.get(ckpt, device, encoder)
-    front.blank_bias = float(getattr(settings, "blank_bias", 0) or 0)
+    bias = getattr(settings, "blank_bias", None)
+    front.blank_bias = front.default_blank_bias if bias is None else float(bias)
     plan = [(0.0, None)] if dur <= seg + search else plan_windows(wav, target=seg, search=search)
     windows = []
     for offset, wdur in plan:

@@ -4,14 +4,15 @@ title: "tujia-asr: released acoustic models for syllable-level Tujia speech reco
 abstract: >-
   Syllable-level CTC acoustic models for Tujia speech recognition, built on
   wav2vec2-xlsr-53-espeak with a BiLSTM CTC head. v0.1 emits toneless syllable
-  shapes; v0.2 and v0.3 emit toned syllables; v0.4 uses a 932-class toneless head
-  plus a separate four-tone head. Code is MIT-licensed; weights and the fine-tuned
+  shapes; v0.2 and v0.3 emit toned syllables; v0.4 / v0.6 use a 932-class toneless
+  head plus a separate four-tone head, and v0.6 adds 200 ms of silence padding at
+  inference. Code is MIT-licensed; weights and the fine-tuned
   encoder are released for research use only, and the training corpus is not
   distributed.
 authors:
   - name: "ibaibing"
-version: "0.4.0"
-date-released: "2026-11-23"
+version: "0.6.0"
+date-released: "2026-12-04"
 license: MIT
 repository-code: "https://github.com/ibaibing/tujia-asr"
 keywords:

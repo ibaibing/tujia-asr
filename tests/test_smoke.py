@@ -34,9 +34,9 @@ def test_settings_reads_dictionary_list():
 
 
 def test_settings_reads_blank_bias():
-    assert Settings.from_env({}).blank_bias == 0.0
+    assert Settings.from_env({}).blank_bias is None
     assert Settings.from_env({"TUJIA_BLANK_BIAS": "1.5"}).blank_bias == 1.5
-    assert Settings.from_env({"TUJIA_BLANK_BIAS": "oops"}).blank_bias == 0.0
+    assert Settings.from_env({"TUJIA_BLANK_BIAS": "oops"}).blank_bias is None
 
 
 def test_version_matches_pyproject():
