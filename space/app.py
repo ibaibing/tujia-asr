@@ -29,6 +29,9 @@ from types import SimpleNamespace
 
 import gradio as gr
 
+from ipa_kb import IPA_CSS, IPA_HTML, IPA_JS
+from demo_nav import NAV_CSS, nav_html
+
 # Gradio 6 / gradio_client 1.x 的 schema 解析 bug：Audio / File 组件的
 # additionalProperties 是 bool，get_api_info() 会抛 TypeError，导致 /info 返回 500、
 # 前端组件初始化失败。这里在解析失败时返回空文档——界面与事件交互不依赖它。
@@ -48,14 +51,67 @@ _gr_blocks.Blocks.get_api_info = _safe_api_info
 
 HERE = Path(__file__).resolve().parent
 
-CKPT_REPO = os.environ.get("TUJIA_CTC_REPO", "TujiaNLP/tujia-ctc-v0.4")
-ENC_REPO = os.environ.get("TUJIA_ENC_REPO", "TujiaNLP/tujia-xlsr53-v03f")
-# v0.3 在弱音与连读处过量输出 blank（held-out 删除率 41%、长度只有参考的 62%）。
-# 校对场景里「看得见的错字」比「整段消失」有用，压 1.0 后删除率降到 31%，
-# SER 只差 0.6 个点。
-# v0.4 的删除率只有 0.6%，不再需要靠压低 blank 来防止整段消失；
-# 默认 0.0，避免调高后反而多出噪声音节。
-DEFAULT_BLANK_BIAS = 0.0
+# 版本注册表：页面下拉框的条目。切换版本会重新加载该版本的编码器与 CTC 头，
+# 不共享实例——v0.3 / v0.4 虽然共用同一个编码器仓库，但头与词表不同，
+# 共享反而容易把参数和词表搅在一起。
+MODELS: dict[str, dict] = {
+    "v0.6": {
+        "label": "v0.6 · 去调 933 类（推荐）",
+        "ckpt": "TujiaNLP/tujia-ctc-v0.6",
+        "enc": "TujiaNLP/tujia-xlsr53-v03f",
+        "blank": 1.5,
+        # v0.6 的训练切片两端带 >=200 ms 静音，权重里已声明推理时要补同样的
+        # 静音（pad_sec=0.2）与推荐输出密度 1.5；这里只同步界面默认值。
+        "note": "v0.6：与训练一致的 200 ms 两端静音 + 输出密度 1.5；漏字更少。",
+    },
+    "v0.4": {
+        "label": "v0.4 · 去调 933 类",
+        "ckpt": "TujiaNLP/tujia-ctc-v0.4",
+        "enc": "TujiaNLP/tujia-xlsr53-v03f",
+        "blank": 0.0,
+        # v0.4 的删除率只有 0.6%，不需要靠压低 blank 防止整段消失；
+        # 默认 0.0，避免调高后多出噪声音节。
+        "note": "v0.4：删除率约 0.6%，日常转写用这个；输出密度建议 0.0。",
+    },
+    "v0.3": {
+        "label": "v0.3 · 带调 1199 类（保守）",
+        "ckpt": "TujiaNLP/tujia-ctc-v0.3",
+        "enc": "TujiaNLP/tujia-xlsr53-v03f",
+        "blank": 1.0,
+        # v0.3 在弱音与连读处过量输出 blank（删除率 41%、长度只有参考的 62%）；
+        # 压 1.0 后删除率降到 31%，SER 只差 0.6 个点。
+        "note": "v0.3：弱读与连读处容易吞音，输出密度建议 1.0；标签带调号。",
+    },
+    "v0.2": {
+        "label": "v0.2 · 带调 709 类（旧版）",
+        "ckpt": "ibaibing/tujia-ctc-0.2",
+        "enc": "TujiaNLP/tujia-xlsr53-ft",
+        "blank": 0.0,
+        "note": "v0.2：带调 709 类，编码器是另一套 5 分片权重，仅供对比。",
+    },
+    "v0.1": {
+        "label": "v0.1 · 去调 264 类（旧版，无调号）",
+        "ckpt": "ibaibing/tujia-ctc-0.1",
+        "enc": "facebook/wav2vec2-xlsr-53-espeak-cv-ft",
+        "blank": 0.0,
+        "note": "v0.1：去调 264 类、原始 XLSR-53 编码器；输出没有调号，仅作历史对比。",
+    },
+}
+# 空间环境变量仍可覆盖默认版本（自定义权重调试用）。
+_ENV_CKPT = os.environ.get("TUJIA_CTC_REPO", "")
+if _ENV_CKPT:
+    MODELS["custom"] = {
+        "label": "自定义（环境变量）",
+        "ckpt": _ENV_CKPT,
+        "enc": os.environ.get("TUJIA_ENC_REPO", "TujiaNLP/tujia-xlsr53-v03f"),
+        "blank": float(os.environ.get("TUJIA_BLANK_BIAS") or 0.0),
+        "note": "由 TUJIA_CTC_REPO / TUJIA_ENC_REPO 指定。",
+    }
+    DEFAULT_MODEL = "custom"
+else:
+    DEFAULT_MODEL = next(iter(MODELS))
+MODEL_CHOICES = [(spec["label"], key) for key, spec in MODELS.items()]
+DEFAULT_BLANK_BIAS = MODELS[DEFAULT_MODEL]["blank"]
 os.environ.setdefault("TUJIA_BLANK_BIAS", str(DEFAULT_BLANK_BIAS))
 
 SCHEMA_VERSION = 1
@@ -82,6 +138,7 @@ MIME_EXT = {
 SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 TONE_RE = re.compile(r"(\d+)$")
 _front = None
+_front_key = None
 _lock = threading.Lock()
 
 
@@ -103,16 +160,29 @@ def _resolve(env_dir: str, repo: str) -> str:
     return _snapshot(repo)
 
 
-def get_front():
-    global _front
-    if _front is None:
-        ckpt_dir = _resolve("TUJIA_CTC_DIR", CKPT_REPO)
-        enc_dir = _resolve("TUJIA_ENC_DIR", ENC_REPO)
-        ckpt = next(Path(ckpt_dir).rglob("*.pt"), None)
-        if ckpt is None:
-            raise FileNotFoundError(f"{CKPT_REPO} 里没有 .pt 权重")
-        from tujia_asr.ctc import CtcFront
-        _front = CtcFront.get(ckpt=str(ckpt), encoder=enc_dir, device="cpu")
+def get_front(model_name: str | None = None):
+    """按版本取模型；版本一换就丢弃旧实例、重新加载（不共享编码器）。"""
+    global _front, _front_key
+    name = model_name if model_name in MODELS else DEFAULT_MODEL
+    spec = MODELS[name]
+    key = (spec["ckpt"], spec["enc"])
+    if _front is not None and _front_key == key:
+        return _front
+    if name == DEFAULT_MODEL:
+        # 本地调试时允许用环境变量直接指向目录，其余版本一律从仓库拉取。
+        ckpt_dir = _resolve("TUJIA_CTC_DIR", spec["ckpt"])
+        enc_dir = _resolve("TUJIA_ENC_DIR", spec["enc"])
+    else:
+        ckpt_dir = _snapshot(spec["ckpt"])
+        enc_dir = _snapshot(spec["enc"])
+    ckpt = next(Path(ckpt_dir).rglob("*.pt"), None)
+    if ckpt is None:
+        raise FileNotFoundError(f"{spec['ckpt']} 里没有 .pt 权重")
+    from tujia_asr.ctc import CtcFront
+    # 用 CtcFront.get 而不是直接构造：lattice() 内部还会再取一次单例，
+    # 这里必须让单例指向当前版本，否则会多加载一份权重。
+    _front = CtcFront.get(ckpt=str(ckpt), encoder=enc_dir, device="cpu")
+    _front_key = key
     return _front
 
 
@@ -326,11 +396,13 @@ def _unknown(idx: list[int], toks: list[dict]) -> dict:
 
 
 def _run(path: str, blank_bias: float = DEFAULT_BLANK_BIAS,
-         tone_correct: bool = True, low_conf: float = LOW_CONF) -> dict:
+         tone_correct: bool = True, low_conf: float = LOW_CONF,
+         model_name: str | None = None) -> dict:
     from tujia_asr.ctc import lattice
 
-    front = get_front()
+    name = model_name if model_name in MODELS else DEFAULT_MODEL
     with _lock:  # CtcFront 是单例，参数改在实例上，串行化避免并发用户互相覆盖
+        front = get_front(name)
         front.blank_bias = float(blank_bias)
         front.tone_force = bool(tone_correct)
         # lattice() 内部会再调一次 CtcFront.get()，必须把路径传进去，
@@ -342,8 +414,9 @@ def _run(path: str, blank_bias: float = DEFAULT_BLANK_BIAS,
 
     items = _segment(res["spikes"])
     syls = [it for it in items if not it.get("boundary")]
-    enc = str(getattr(front, "xlsr_path", "") or ENC_REPO)
+    enc = str(getattr(front, "xlsr_path", "") or MODELS[name]["enc"])
     meta = {
+        "model_version": name,
         "model": res.get("model") or Path(front.ckpt_path).name,
         "encoder": Path(enc).name if os.path.sep in enc else enc,
         "duration": round(float(res.get("dur") or 0.0), 2),
@@ -452,7 +525,7 @@ def _pick(audio_path, file_path):
     return audio_path
 
 
-def _ui_transcribe(audio_path, file_path, blank_bias, tone_correct, low_conf):
+def _ui_transcribe(audio_path, file_path, model_name, blank_bias, tone_correct, low_conf):
     path_in = _pick(audio_path, file_path)
     if not path_in:
         return "", [], "", ""
@@ -462,7 +535,7 @@ def _ui_transcribe(audio_path, file_path, blank_bias, tone_correct, low_conf):
     except Exception as exc:  # noqa: BLE001
         return (f'<div class="empty">{html.escape(str(exc))}</div>', [], "", "")
     try:
-        r = _run(path, blank_bias, tone_correct, low_conf)
+        r = _run(path, blank_bias, tone_correct, low_conf, model_name)
     finally:
         try:
             os.unlink(path)
@@ -470,7 +543,8 @@ def _ui_transcribe(audio_path, file_path, blank_bias, tone_correct, low_conf):
             pass
 
     m, syls = r["meta"], r["syllables"]
-    params = (f"模型 {m['model']} · 编码器 {m['encoder'].split('/')[-1]} · "
+    params = (f"{m['model_version']} · 模型 {m['model']} · "
+              f"编码器 {m['encoder'].split('/')[-1]} · "
               f"blank_bias {m['blank_bias']:.1f} · 声调校正 {'开' if m['tone_correct'] else '关'} · "
               f"{m['n_windows']} 个窗口 · {m['elapsed_s']:.1f}s")
     if not syls:
@@ -518,11 +592,13 @@ def _ui_transcribe(audio_path, file_path, blank_bias, tone_correct, low_conf):
 # ── MCP / HTTP API ──────────────────────────────────────────────────────────
 
 def transcribe(audio: str, blank_bias: float = DEFAULT_BLANK_BIAS,
-               tone_correct: bool = True, max_seconds: float = MAX_SEC) -> str:
+               tone_correct: bool = True, max_seconds: float = MAX_SEC,
+               model: str = "") -> str:
     """转写一段音频，返回 JSON。
 
     ``audio`` 接受三种形式：``data:audio/...;base64,...``（手机客户端推荐）、
-    ``http(s)`` URL、容器内本地路径。``blank_bias`` 调高会减少漏字、增加错字。
+    ``http(s)`` URL、容器内本地路径。``blank_bias`` 调高会减少漏字、增加错字；
+    ``model`` 可选择页面下拉框里的版本名，留空用默认版本。
     返回字段见 ``SCHEMA_VERSION``。
     """
     keep: list[str] = []
@@ -532,7 +608,7 @@ def transcribe(audio: str, blank_bias: float = DEFAULT_BLANK_BIAS,
             keep.append(src)
         path = _to_wav16k(src, max_seconds)
         keep.append(path)
-        r = _run(path, blank_bias, tone_correct)
+        r = _run(path, blank_bias, tone_correct, model_name=model or None)
         payload = {
             "schema": SCHEMA_VERSION,
             "ok": True,
@@ -636,19 +712,22 @@ INTRO_MORE = """
 
 - 建议录 **3–10 秒**的土家语语音，安静环境，麦克风靠近一些
 - 长录音会按 10 秒分窗解码（相邻窗重叠 2 秒），单次上限 5 分钟
+- 页面可切换 v0.6（默认）/ v0.4 / v0.3 / v0.2 / v0.1；旧版词表与调号不同，切换会重新加载权重
 - 免费 CPU 推理，一段 10 秒音频约 5–10 秒出结果
 - 模型开源：`github.com/ibaibing/tujia-asr`
 """
 
 _GR_MAJOR = int(gr.__version__.split(".")[0])
-_BLOCKS_KW = {} if _GR_MAJOR >= 6 else {"css": CSS}
-_LAUNCH_KW = {"css": CSS} if _GR_MAJOR >= 6 else {}
+_ALL_CSS = CSS + IPA_CSS + NAV_CSS
+_BLOCKS_KW = {} if _GR_MAJOR >= 6 else {"css": _ALL_CSS}
+_LAUNCH_KW = {"css": _ALL_CSS} if _GR_MAJOR >= 6 else {}
 if _GR_MAJOR >= 5:
     # 平台通常会用 GRADIO_MCP_SERVER 打开，但本地 `python app.py` 不会；
     # 显式打开后本地与线上行为一致，手机客户端连本地也能调试。
     _LAUNCH_KW["mcp_server"] = True
 
 with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
+    gr.HTML(nav_html("asr"))
     gr.Markdown(INTRO)
     with gr.Accordion("使用说明与模型信息", open=False):
         gr.Markdown(INTRO_MORE)
@@ -671,12 +750,20 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
                 "<sub>支持 wav / mp3 / m4a / aac / flac / ogg / amr；"
                 "长音频自动分窗，单次上限 5 分钟。</sub>"
             )
+            adv_model = gr.Dropdown(
+                choices=MODEL_CHOICES,
+                value=DEFAULT_MODEL,
+                label="模型版本",
+                info="切换版本会重新加载权重（编码器约 1.26 GB，首次 1–2 分钟）。",
+            )
+            adv_model_note = gr.Markdown(MODELS[DEFAULT_MODEL]["note"],
+                                         elem_classes="meta")
             with gr.Accordion("高级参数（校对时再动）", open=False):
                 adv_blank = gr.Slider(
                     0.0, 2.0, value=DEFAULT_BLANK_BIAS, step=0.1,
                     label="输出密度",
                     info="调高：更少漏字、可能多出噪声音节；调低：更少错字、可能整段消失。"
-                         "非专业校对建议保持 1.0。",
+                         "切换模型版本会自动带出该版本的推荐值（v0.6 为 1.5，v0.4 为 0.0，v0.3 为 1.0）。",
                 )
                 adv_tone = gr.Checkbox(
                     value=True, label="声调校正（辅助头）",
@@ -704,20 +791,36 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
                 datatype=["str", "str", "number", "number", "number", "number"],
                 label="逐音节明细",
             )
-            text = gr.Textbox(label="纯文本（带标点）", lines=8)
+            text = gr.Textbox(label="纯文本（带标点）", lines=8, elem_id="ipa-input")
+            with gr.Accordion("输入键盘（Ye / IPA / 语音）", open=False) as kb_acc:
+                gr.HTML(IPA_HTML)
             copy_btn = gr.Button("复制全文", size="sm")
 
     copy_btn.click(None, inputs=[text], outputs=[], js=_COPY_JS)
+    demo.load(None, None, None, js=IPA_JS)
+    if hasattr(kb_acc, "expand"):
+        kb_acc.expand(None, None, None, js=IPA_JS)
 
     btn.click(_ui_transcribe,
-              inputs=[audio, upload, adv_blank, adv_tone, adv_conf],
+              inputs=[audio, upload, adv_model, adv_blank, adv_tone, adv_conf],
               outputs=[view, table, text, run_meta],
               api_name=False)
 
+    # 换版本时同步刷新「输出密度」默认值与版本说明（v0.6 建议 1.5，v0.4 建议 0.0）。
+    def _blank_update(name: str):
+        value = MODELS[name]["blank"]
+        # Gradio 4/5 用 gr.update，6 可能移除；退回组件实例作为更新的写法。
+        return gr.update(value=value) if hasattr(gr, "update") else gr.Slider(value=value)
+
+    adv_model.change(
+        lambda m: (_blank_update(m), MODELS[m]["note"]),
+        inputs=[adv_model], outputs=[adv_blank, adv_model_note], api_name=False,
+    )
+
     EX = HERE / "examples"
     ex_field.click(
-        lambda: _ui_transcribe(None, str(EX / "sample_field.wav"),
-                               DEFAULT_BLANK_BIAS, True, LOW_CONF),
+        lambda: _ui_transcribe(None, str(EX / "sample_field.wav"), DEFAULT_MODEL,
+                               MODELS[DEFAULT_MODEL]["blank"], True, LOW_CONF),
         outputs=[view, table, text, run_meta],
         api_name=False,
     )
@@ -729,7 +832,7 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
     api_out = gr.Code(visible=False)
     api_btn = gr.Button(visible=False)
     api_btn.click(transcribe,
-                  inputs=[api_in, adv_blank, adv_tone, api_max],
+                  inputs=[api_in, adv_blank, adv_tone, api_max, adv_model],
                   outputs=api_out,
                   api_name="transcribe")
 
