@@ -235,7 +235,8 @@ ni³⁵ tsʰa³⁵
 |---|---|
 | 三个端点 `initialize` | HTTP 200，协商 `2025-03-26` |
 | 三个端点 `tools/list` | 正常返回各自工具 |
-| ASR 真实音频（3.47 s） | 成功，5 个音节，1.09 s，词典覆盖率 100% |
+| ASR 真实音频（6.6 s，v0.6） | 成功，21 个音节，2.71 s，默认 `blank_bias` 1.5，词典覆盖率 100% |
+| ASR 历史版本（3.47 s，v0.4） | 成功，5 个音节，1.09 s |
 | TTS `hufnix davhar niev caif kax` | 成功，63 个 id，1.98 s |
 | LLM「你好怎么说」 | 成功，返回 `ni³⁵ tsʰa³⁵` |
 | 去掉末尾斜杠 | 返回 307，不建议使用 |
@@ -251,4 +252,4 @@ ni³⁵ tsʰa³⁵
 | 返回为空或 `Method Not Allowed` | 用 GET 调 `tools/call` | 必须 POST，并带 JSON-RPC 外壳 |
 | 解析不到结果 | 把响应当普通 JSON | 按 SSE 解析 `data:` 行 |
 | ASR 报音频错误 | base64 不完整 | 使用完整 data URL，不要省略号 |
-| ASR 版本不对 | `model` 不在枚举内 | 目前只支持 v0.4–v0.1，没有 v0.5 |
+| ASR 版本不对 | `model` 不在枚举内 | 目前支持 v0.6 / v0.4 / v0.3 / v0.2 / v0.1；没有 v0.5 |
