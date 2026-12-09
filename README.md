@@ -1,12 +1,12 @@
 # tujia-asr
 
 Speech recognition for **Tujia**: audio in, toned syllables and — with the
-bundled open vocabulary, or one you add — words out. The v0.6 inventory covers
+bundled open vocabulary, or one you add — words out. The v0.7 inventory covers
 both northern and southern survey varieties in one syllable table.
 
 The package ships the inference pipeline only. It bundles the released
-syllable-level CTC models (v0.1 toneless, v0.2 toned, v0.3 toned, v0.4 / v0.6
-toneless-plus-tone), a lexicon-constrained word decoder, and optional
+syllable-level CTC models (v0.1 toneless, v0.2 toned, v0.3 toned, v0.4 / v0.6 /
+v0.7 toneless-plus-tone), a lexicon-constrained word decoder, and optional
 tone-evidence fusion. Training code, training logs and the corpus are not
 published; the private `tujia-asr-lib` repository is used for training and
 architecture comparison.
@@ -41,8 +41,10 @@ Model weights are distributed separately (~1.26 GB encoder + 19 MB head):
 
 | What | Where |
 | --- | --- |
-| `tujia-ctc-v0.6.pt` (current head, 932 syllables + tone head, 200 ms padding) | [GitHub Releases](https://github.com/ibaibing/tujia-asr/releases) → `tujia-ctc-0.6.tar.gz` → `model/` |
-| `tujia-ctc-v0.4.pt` (previous head, same inventory, no padding) | `tujia-ctc-0.4.tar.gz` → `model/` |
+| `tujia-ctc-v0.7.pt` (current head, 932 syllables + tone head, 200 ms padding) | [GitHub Releases](https://github.com/ibaibing/tujia-asr/releases) → `tujia-ctc-0.7.tar.gz` → `model/` |
+| `tujia-xlsr53-v07f` (encoder for v0.7, all 24 layers fine-tuned) | Hugging Face / ModelScope `TujiaNLP/tujia-xlsr53-v07f` |
+| `tujia-ctc-v0.6.pt` (previous head, same inventory, 200 ms padding) | `tujia-ctc-0.6.tar.gz` → `model/` |
+| `tujia-ctc-v0.4.pt` (older head, same inventory, no padding) | `tujia-ctc-0.4.tar.gz` → `model/` |
 | `tujia-xlsr53-v03f` (encoder for v0.6, v0.4 and v0.3) | Hugging Face / ModelScope `TujiaNLP/tujia-xlsr53-v03f` |
 | `tujia-ctc-v0.3.pt` (previous head, 1199 toned classes) | `tujia-ctc-0.3.tar.gz` → `model/` |
 | `tujia-ctc-v0.2.pt` (older head, 709 classes) | `tujia-ctc-0.2.tar.gz` → `model/` |
@@ -52,14 +54,15 @@ Model weights are distributed separately (~1.26 GB encoder + 19 MB head):
 Point the package at them with environment variables or flags:
 
 ```bash
-export TUJIA_CTC_CKPT=/path/to/tujia-ctc-v0.6.pt
-export TUJIA_XLSR=/path/to/tujia-xlsr53-v03f    # directory containing config.json
+export TUJIA_CTC_CKPT=/path/to/tujia-ctc-v0.7.pt
+export TUJIA_XLSR=/path/to/tujia-xlsr53-v07f    # directory containing config.json
 ```
 
 The fine-tuned encoder **cannot** be replaced by the original
 `facebook/wav2vec2-xlsr-53-espeak-cv-ft` weights: the features differ and
-recognition degrades substantially. v0.6, v0.4 and v0.3 share the same encoder;
-v0.2 uses the older `tujia-xlsr53-ft`.
+recognition degrades substantially. v0.7 uses the new `v07f` encoder (all 24
+transformer layers fine-tuned; not interchangeable with `v03f`); v0.6, v0.4 and
+v0.3 share `v03f`; v0.2 uses the older `tujia-xlsr53-ft`.
 
 ## Quick start
 
@@ -238,6 +241,23 @@ take precedence. See `src/tujia_asr/config.py` for the keys.
 Both expect **16 kHz mono** audio and emit one syllable per frame run. v0.2
 attaches the tone to the label, e.g. `la35`.
 
+### v0.7
+
+| | |
+| --- | --- |
+| Labels | 932 toneless syllables + a separate 4-class tone head (`21 / 35 / 53 / 55`) |
+| Encoder | new `v0.7f` fine-tune (all 24 transformer layers updated from `v0.3f`) |
+| Training | 15,584 base clips / 15.1 h, expanded to 37,882 rows / 43.8 h with pitch-preserving speed perturbation (old 0.9×/1.1×, field 1.4×); two demo-song clips included |
+| Released epoch | 12, selected on the 840-clip field set |
+| Inference | `pad_sec = 0.2`, default `blank_bias = 1.5` |
+| Test SER (padded, bias 1.5) | **0.1319** syllable, deletion 0.74% |
+| Test SER (padded, bias 0) | 0.1333 syllable, deletion 0.97% |
+
+The 840 clips are utterance-disjoint from training, but the four test speakers
+also appear in training and the same set selected epoch 12. Treat 0.1319 as a
+seen-speaker validation score, not a blind test. See
+[`releases/tujia-ctc-v0.7.md`](releases/tujia-ctc-v0.7.md).
+
 ### v0.6 (shipped with `tujia-asr` 1.2.0 and later)
 
 | | |
@@ -300,12 +320,13 @@ Space runs at 1.0.
 
 | Channel | Contents |
 | --- | --- |
-| GitHub Releases (this repo) | `tujia-ctc-0.6.tar.gz` (18 MB), `tujia-ctc-0.4.tar.gz` (17 MB), `tujia-ctc-0.3.tar.gz` (19 MB), `tujia-ctc-0.2.tar.gz`, `tujia-ctc-0.1.tar.gz`, `SHA256SUMS` |
-| Hugging Face | `TujiaNLP/tujia-xlsr53-v03f`, `TujiaNLP/tujia-xlsr53-ft`, `TujiaNLP/tujia-ctc-v0.6`, `TujiaNLP/tujia-ctc-v0.4`, `TujiaNLP/tujia-ctc-v0.3`, `TujiaNLP/tujia-ctc-v0.2`, `TujiaNLP/tujia-ctc-v0.1` |
+| GitHub Releases (this repo) | `tujia-ctc-0.7.tar.gz` (17 MB), `tujia-ctc-0.6.tar.gz` (18 MB), `tujia-ctc-0.4.tar.gz` (17 MB), `tujia-ctc-0.3.tar.gz` (19 MB), `tujia-ctc-0.2.tar.gz`, `tujia-ctc-0.1.tar.gz`, `SHA256SUMS` |
+| Hugging Face | `TujiaNLP/tujia-xlsr53-v07f`, `TujiaNLP/tujia-xlsr53-v03f`, `TujiaNLP/tujia-xlsr53-ft`, `TujiaNLP/tujia-ctc-v0.7`, `TujiaNLP/tujia-ctc-v0.6`, `TujiaNLP/tujia-ctc-v0.4`, `TujiaNLP/tujia-ctc-v0.3`, `TujiaNLP/tujia-ctc-v0.2`, `TujiaNLP/tujia-ctc-v0.1` |
 | ModelScope | same repositories under `TujiaNLP` (mainland mirror) |
 
-The 1.26 GB encoder is required for v0.6, v0.4 and v0.3 (and the older 1.2 GB
-one for v0.2); v0.1 can use the original Hugging Face XLSR-53 weights. Set
+v0.7 requires its own 1.26 GB `v07f` encoder; v0.6, v0.4 and v0.3 use the
+1.26 GB `v03f` encoder, and v0.2 uses the older 1.2 GB one; v0.1 can use the
+original Hugging Face XLSR-53 weights. Set
 `TUJIA_ENCODER_SOURCE=modelscope` when fetching, or
 `HF_ENDPOINT=https://hf-mirror.com` for a mirror.
 
@@ -335,6 +356,19 @@ schema is in [docs/data-format.md](docs/data-format.md).
 | --- | --- | --- | --- |
 | v0.1 | 89.82% | 80.26% | 84.33% |
 | v0.2 | 89.90% | 83.93% | 84.37% |
+
+### SER, v0.7
+
+v0.7 is scored with 200 ms padding on the same 840-clip set.
+
+| Checkpoint | Padding | `blank_bias` | Syllable SER | Deletion |
+| --- | --- | --- | --- | --- |
+| v0.7 ep12 | 200 ms | 0 | 13.33% | 0.97% |
+| v0.7 ep12 | 200 ms | **1.5** | **13.19%** | **0.74%** |
+| v0.7 ep12 | 200 ms | 2.0 | 13.24% | 0.74% |
+
+By area at bias 1.5: north 12.88%, south 14.18%. v0.6 is shown below on the same
+set; its published bias-1.5 score is 20.13%.
 
 ### SER, v0.6
 
@@ -397,7 +431,7 @@ their transcripts, the speakers and the collection are not published.
 | Annotation unit | one toned IPA syllable per segment |
 | Variety | northern and southern survey areas, unified syllable inventory |
 | Speakers | multiple, identities withheld |
-| Label inventory | 932 toneless syllables + 4 tones (v0.6 / v0.4); 1,198 toned (v0.3); 708 / 264 (v0.2 / v0.1) |
+| Label inventory | 932 toneless syllables + 4 tones (v0.7 / v0.6 / v0.4); 1,198 toned (v0.3); 708 / 264 (v0.2 / v0.1) |
 | Evaluation | 840 field test clips (0.25 h), 414 old-data + 439 field validation clips |
 | Recording conditions | read speech and field interviews, mixed quality and levels |
 

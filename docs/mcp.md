@@ -80,10 +80,28 @@
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `audio` | string | 是 | — | `data:audio/wav;base64,<完整BASE64>`、`http(s)` URL 或容器内路径 |
-| `blank_bias` | number | 否 | 1.5（v0.6） | 调高减少漏字、增加错字；切到 v0.4 时默认 0.0 |
+| `blank_bias` | number | 否 | `0.0` / 省略 = 自动（v0.7 为 1.5） | 显式传数值才覆盖；调高减少漏字、增加错字。MCP schema 不接受 `null` |
 | `tone_correct` | boolean | 否 | true | 是否做声调校正 |
 | `max_seconds` | number | 否 | 300 | 最长处理时长 |
-| `model` | string | 否 | v0.6 | 枚举：`v0.6` / `v0.4` / `v0.3` / `v0.2` / `v0.1` |
+
+`transcribe` 固定 4 个参数，**不接收 `model`**。服务端始终使用默认/最新
+模型（当前 v0.7），`blank_bias` 也跟随该模型的默认值；传 `0.0` 或省略都表示
+“用默认”（旧客户端传 0.0 即可），只有显式传其他数值才覆盖。MCP 的参数
+schema 把 `blank_bias` 声明为 number，传 `null` 会被网关拒绝。调用方不需要知道版本号，
+也不会因为服务端换模型而需要改参数。
+
+### 工具 `transcribe_speed`
+
+与 `transcribe` 相同，但多一个识别前变速参数。**只改时长、不改音高，仍然
+只解码一次**；`transcribe` 保持原样，旧客户端不受影响。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `audio` | string | 是 | — | 同上 |
+| `speed` | number | 否 | 1.0 | 0.5–2.0；小于 1 放慢，大于 1 加快；推荐 0.75–1.25 |
+| `blank_bias` | number | 否 | `0.0` / 省略 = 自动 | 同上，不接受 `null` |
+| `tone_correct` | boolean | 否 | true | 同上 |
+| `max_seconds` | number | 否 | 300 | 同上 |
 
 ### 完整调用
 
@@ -96,10 +114,9 @@
     "name": "transcribe",
     "arguments": {
       "audio": "data:audio/wav;base64,UklGRi...",
-      "blank_bias": 1.0,
+      "blank_bias": 0.0,
       "tone_correct": true,
-      "max_seconds": 300,
-      "model": "v0.6"
+      "max_seconds": 300
     }
   }
 }
@@ -112,7 +129,7 @@ curl -N -X POST 'https://tujianlp-tujia-asr-demo.ms.show/gradio_api/mcp/' \
   -H 'User-Agent: Mozilla/5.0' \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"transcribe","arguments":{"audio":"data:audio/wav;base64,UklGRi...","blank_bias":1.5,"tone_correct":true,"max_seconds":300,"model":"v0.6"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"transcribe","arguments":{"audio":"data:audio/wav;base64,UklGRi...","blank_bias":0.0,"tone_correct":true,"max_seconds":300}}}'
 ```
 
 ### 返回
@@ -126,7 +143,7 @@ curl -N -X POST 'https://tujianlp-tujia-asr-demo.ms.show/gradio_api/mcp/' \
 - `words`：词典匹配结果（汉字、词性、来源）
 - `segments`：分段结果
 - `coverage`：音节数与词典覆盖率
-- `meta`：模型版本、时长、耗时、`blank_bias` 等
+- `meta`：模型版本、时长、耗时、`blank_bias`、实际生效的 `speed` 等
 
 ---
 
@@ -235,7 +252,8 @@ ni³⁵ tsʰa³⁵
 |---|---|
 | 三个端点 `initialize` | HTTP 200，协商 `2025-03-26` |
 | 三个端点 `tools/list` | 正常返回各自工具 |
-| ASR 真实音频（6.6 s，v0.6） | 成功，21 个音节，2.71 s，默认 `blank_bias` 1.5，词典覆盖率 100% |
+| ASR 真实音频（5.44 s，v0.7） | 成功，6 个音节，1.29 s，`blank_bias` 0.0 → 默认 1.5 |
+| ASR 变速（同一音频 1.1×，v0.7） | 成功，`transcribe_speed` 返回 6 个音节，`meta.speed` 1.1 |
 | ASR 历史版本（3.47 s，v0.4） | 成功，5 个音节，1.09 s |
 | TTS `hufnix davhar niev caif kax` | 成功，63 个 id，1.98 s |
 | LLM「你好怎么说」 | 成功，返回 `ni³⁵ tsʰa³⁵` |
@@ -252,4 +270,4 @@ ni³⁵ tsʰa³⁵
 | 返回为空或 `Method Not Allowed` | 用 GET 调 `tools/call` | 必须 POST，并带 JSON-RPC 外壳 |
 | 解析不到结果 | 把响应当普通 JSON | 按 SSE 解析 `data:` 行 |
 | ASR 报音频错误 | base64 不完整 | 使用完整 data URL，不要省略号 |
-| ASR 版本不对 | `model` 不在枚举内 | 目前支持 v0.6 / v0.4 / v0.3 / v0.2 / v0.1；没有 v0.5 |
+| ASR 报参数错误 | 给 `transcribe` 传了 `model` | ASR 接口不接收 `model`，删掉即可；服务端默认用 v0.7 |

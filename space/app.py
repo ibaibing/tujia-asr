@@ -22,6 +22,8 @@ import html
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -55,8 +57,17 @@ HERE = Path(__file__).resolve().parent
 # 不共享实例——v0.3 / v0.4 虽然共用同一个编码器仓库，但头与词表不同，
 # 共享反而容易把参数和词表搅在一起。
 MODELS: dict[str, dict] = {
+    "v0.7": {
+        "label": "v0.7 · 840 最优（推荐）",
+        "ckpt": "TujiaNLP/tujia-ctc-v0.7",
+        "enc": "TujiaNLP/tujia-xlsr53-v07f",
+        "blank": 1.5,
+        # v0.7 在 v0.6 头的基础上把编码器 24 层全部微调，并用变速数据扩增；
+        # 推理协议与 v0.6 相同：两端补 200 ms 静音、输出密度 1.5。
+        "note": "v0.7：840 验证 SER 13.19%（补 200ms、密度 1.5）；需要新的 v07f 编码器。",
+    },
     "v0.6": {
-        "label": "v0.6 · 去调 933 类（推荐）",
+        "label": "v0.6 · 去调 933 类",
         "ckpt": "TujiaNLP/tujia-ctc-v0.6",
         "enc": "TujiaNLP/tujia-xlsr53-v03f",
         "blank": 1.5,
@@ -123,6 +134,17 @@ MAX_URL_BYTES = 24 << 20  # 服务端自己下载 URL 时的上限
 LOW_CONF = 0.55         # 低于此分数的音节标黄
 PAUSE_SENT = 1.5        # 音节间停顿超过此秒数视为句末
 PAUSE_CLAUSE = 0.45     # 超过此秒数视为分句（气口）
+
+# 识别前变速：只改变时长、不改变音高，仍然只解码一次。
+SPEED_CHOICES = [
+    ("原速（1.0×）", 1.0),
+    ("放慢到 0.9×", 0.9),
+    ("放慢到 0.8×", 0.8),
+    ("放慢到 0.75×", 0.75),
+    ("加快到 1.1×", 1.1),
+    ("加快到 1.25×", 1.25),
+]
+DEFAULT_SPEED = 1.0
 
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -263,6 +285,62 @@ def _to_wav16k(path: str, max_sec: float) -> str:
     return out
 
 
+def _speed_wav(path: str, speed: float) -> tuple[str, float]:
+    """按 speed 变速不变调，返回 (音频路径, 实际生效的速度)。
+
+    优先 ffmpeg atempo（WSOLA，语音瞬态更自然），没有 ffmpeg 时退回
+    librosa 的相位声码器。两种方式都不改变音高，避免把声调改掉。
+    变速失败或音频太短时返回原音频和 1.0，让识别按原速继续。
+    """
+    if abs(speed - 1.0) < 1e-6:
+        return path, 1.0
+    out = _temp_with(".wav")
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        cmd = [ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+               "-i", path, "-filter:a", f"atempo={float(speed):g}",
+               "-ar", "16000", "-ac", "1", out]
+        try:
+            ok = subprocess.run(cmd, capture_output=True, text=True,
+                                timeout=120).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        if ok:
+            return out, float(speed)
+    try:
+        import librosa
+        import soundfile as sf
+
+        y, _ = librosa.load(path, sr=16000, mono=True)
+        if len(y) < 2048:  # 太短的片段不做相位声码器，避免抛错
+            raise ValueError("audio too short")
+        y = librosa.effects.time_stretch(y, rate=float(speed))
+        sf.write(out, y, 16000)
+        return out, float(speed)
+    except Exception:  # noqa: BLE001
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+        return path, 1.0
+
+
+def _retime(result: dict, speed: float) -> None:
+    """把变速后的时间戳换算回原始音频时间。"""
+    if abs(speed - 1.0) < 1e-6:
+        return
+    for it in result["items"]:
+        for key in ("start", "end"):
+            if key in it:
+                it[key] = round(float(it[key]) * speed, 2)
+    for w in result["words"]:
+        for key in ("t0", "t1"):
+            if key in w:
+                w[key] = round(float(w[key]) * speed, 2)
+    meta = result["meta"]
+    meta["duration"] = round(float(meta.get("duration") or 0.0) * speed, 2)
+
+
 # ── 推理 ────────────────────────────────────────────────────────────────────
 
 def _syllables(spikes: list[dict]) -> list[dict]:
@@ -397,7 +475,7 @@ def _unknown(idx: list[int], toks: list[dict]) -> dict:
 
 def _run(path: str, blank_bias: float = DEFAULT_BLANK_BIAS,
          tone_correct: bool = True, low_conf: float = LOW_CONF,
-         model_name: str | None = None) -> dict:
+         model_name: str | None = None, speed: float = 1.0) -> dict:
     from tujia_asr.ctc import lattice
 
     name = model_name if model_name in MODELS else DEFAULT_MODEL
@@ -428,12 +506,15 @@ def _run(path: str, blank_bias: float = DEFAULT_BLANK_BIAS,
         "n_syllables": len(syls),
         "n_low": sum(1 for it in syls
                      if it["score"] < low_conf or it["tone_conf"] < 0.5),
+        "speed": round(float(speed), 2),
     }
     words, coverage = _words_and_coverage(syls)
     meta["lexicon_words"] = sum(1 for w in words if w["in_lexicon"])
     meta["lexicon_ratio"] = coverage["ratio"]
-    return {"items": items, "syllables": syls, "meta": meta,
-            "words": words, "coverage": coverage}
+    result = {"items": items, "syllables": syls, "meta": meta,
+              "words": words, "coverage": coverage}
+    _retime(result, float(speed))
+    return result
 
 
 def _tones(it: dict) -> str:
@@ -525,7 +606,8 @@ def _pick(audio_path, file_path):
     return audio_path
 
 
-def _ui_transcribe(audio_path, file_path, model_name, blank_bias, tone_correct, low_conf):
+def _ui_transcribe(audio_path, file_path, model_name, blank_bias, tone_correct,
+                   low_conf, speed=DEFAULT_SPEED):
     path_in = _pick(audio_path, file_path)
     if not path_in:
         return "", [], "", ""
@@ -534,19 +616,26 @@ def _ui_transcribe(audio_path, file_path, model_name, blank_bias, tone_correct, 
         path = _to_wav16k(path_in, MAX_SEC)
     except Exception as exc:  # noqa: BLE001
         return (f'<div class="empty">{html.escape(str(exc))}</div>', [], "", "")
+
+    speed = float(speed or DEFAULT_SPEED)
+    speed_path, applied = path, 1.0
     try:
-        r = _run(path, blank_bias, tone_correct, low_conf, model_name)
+        speed_path, applied = _speed_wav(path, speed)
+        r = _run(speed_path, blank_bias, tone_correct, low_conf, model_name,
+                 speed=applied)
     finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        for p in {path, speed_path}:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
     m, syls = r["meta"], r["syllables"]
+    speed_txt = "" if abs(m["speed"] - 1.0) < 1e-6 else f" · 变速 {m['speed']:.2f}×"
     params = (f"{m['model_version']} · 模型 {m['model']} · "
               f"编码器 {m['encoder'].split('/')[-1]} · "
               f"blank_bias {m['blank_bias']:.1f} · 声调校正 {'开' if m['tone_correct'] else '关'} · "
-              f"{m['n_windows']} 个窗口 · {m['elapsed_s']:.1f}s")
+              f"{m['n_windows']} 个窗口 · {m['elapsed_s']:.1f}s{speed_txt}")
     if not syls:
         return (
             '<div class="empty">没有识别到音节，请检查音量或换一段更清楚的录音。</div>',
@@ -591,24 +680,32 @@ def _ui_transcribe(audio_path, file_path, model_name, blank_bias, tone_correct, 
 
 # ── MCP / HTTP API ──────────────────────────────────────────────────────────
 
-def transcribe(audio: str, blank_bias: float = DEFAULT_BLANK_BIAS,
-               tone_correct: bool = True, max_seconds: float = MAX_SEC,
-               model: str = "") -> str:
+def _transcribe(audio: str, blank_bias: float = DEFAULT_BLANK_BIAS,
+                tone_correct: bool = True, max_seconds: float = MAX_SEC,
+                model: str = "", speed: float = 1.0) -> str:
     """转写一段音频，返回 JSON。
 
     ``audio`` 接受三种形式：``data:audio/...;base64,...``（手机客户端推荐）、
     ``http(s)`` URL、容器内本地路径。``blank_bias`` 调高会减少漏字、增加错字；
-    ``model`` 可选择页面下拉框里的版本名，留空用默认版本。
+    ``model`` 只供页面内部选版本，空值用默认版本；``speed`` 是识别前变速，
+    只改时长不改音高。
     返回字段见 ``SCHEMA_VERSION``。
     """
     keep: list[str] = []
     try:
+        speed = float(speed or 1.0)
+        if not 0.5 <= speed <= 2.0:
+            raise ValueError("speed 必须在 0.5–2.0 之间")
         src, owned = _fetch_audio(audio)
         if owned:
             keep.append(src)
         path = _to_wav16k(src, max_seconds)
         keep.append(path)
-        r = _run(path, blank_bias, tone_correct, model_name=model or None)
+        speed_path, applied = _speed_wav(path, speed)
+        if speed_path != path:
+            keep.append(speed_path)
+        r = _run(speed_path, blank_bias, tone_correct, model_name=model or None,
+                 speed=applied)
         payload = {
             "schema": SCHEMA_VERSION,
             "ok": True,
@@ -634,6 +731,31 @@ def transcribe(audio: str, blank_bias: float = DEFAULT_BLANK_BIAS,
             except OSError:
                 pass
     return json.dumps(payload, ensure_ascii=False)
+
+
+def transcribe(audio: str, blank_bias: float | None = None,
+               tone_correct: bool = True, max_seconds: float = MAX_SEC) -> str:
+    """公开的 4 参数转写接口，调用方不需要传模型版本或输出密度。
+
+    模型固定用服务端默认值（``MODELS`` 的第一项，当前 v0.6），``blank_bias``
+    也跟随该模型的默认值（v0.6 为 1.5）。传 ``null`` 或旧版的 0.0 都表示
+    “用默认”；只有显式传其他数值才覆盖。
+    """
+    bias = DEFAULT_BLANK_BIAS if blank_bias in (None, 0.0) else float(blank_bias)
+    return _transcribe(audio, bias, tone_correct, max_seconds, "")
+
+
+def transcribe_speed(audio: str, speed: float = 1.0,
+                     blank_bias: float | None = None,
+                     tone_correct: bool = True,
+                     max_seconds: float = MAX_SEC) -> str:
+    """带识别前变速的转写接口，原有 ``transcribe`` 保持不变。
+
+    ``speed`` 取值 0.5–2.0：小于 1 放慢、大于 1 加快，只改时长不改音高，
+    仍然只解码一次。推荐范围 0.75–1.25；越界返回 ``ok: false``。
+    """
+    bias = DEFAULT_BLANK_BIAS if blank_bias in (None, 0.0) else float(blank_bias)
+    return _transcribe(audio, bias, tone_correct, max_seconds, "", speed)
 
 
 def _segments(items: list[dict]) -> list[dict]:
@@ -713,6 +835,7 @@ INTRO_MORE = """
 - 建议录 **3–10 秒**的土家语语音，安静环境，麦克风靠近一些
 - 长录音会按 10 秒分窗解码（相邻窗重叠 2 秒），单次上限 5 分钟
 - 页面可切换 v0.6（默认）/ v0.4 / v0.3 / v0.2 / v0.1；旧版词表与调号不同，切换会重新加载权重
+- 语速明显偏快或偏慢时，可在「高级参数」里选识别前变速（0.75–1.25×，不变调，仍只解码一次）
 - 免费 CPU 推理，一段 10 秒音频约 5–10 秒出结果
 - 模型开源：`github.com/ibaibing/tujia-asr`
 """
@@ -759,6 +882,13 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
             adv_model_note = gr.Markdown(MODELS[DEFAULT_MODEL]["note"],
                                          elem_classes="meta")
             with gr.Accordion("高级参数（校对时再动）", open=False):
+                adv_speed = gr.Dropdown(
+                    choices=SPEED_CHOICES,
+                    value=DEFAULT_SPEED,
+                    label="识别前变速（不变调）",
+                    info="只在语速明显偏快或偏慢时调整；放慢适合快速语音。"
+                         "只改变速度、不改变音高，仍只解码一次。",
+                )
                 adv_blank = gr.Slider(
                     0.0, 2.0, value=DEFAULT_BLANK_BIAS, step=0.1,
                     label="输出密度",
@@ -802,7 +932,8 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
         kb_acc.expand(None, None, None, js=IPA_JS)
 
     btn.click(_ui_transcribe,
-              inputs=[audio, upload, adv_model, adv_blank, adv_tone, adv_conf],
+              inputs=[audio, upload, adv_model, adv_blank, adv_tone, adv_conf,
+                      adv_speed],
               outputs=[view, table, text, run_meta],
               api_name=False)
 
@@ -820,7 +951,8 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
     EX = HERE / "examples"
     ex_field.click(
         lambda: _ui_transcribe(None, str(EX / "sample_field.wav"), DEFAULT_MODEL,
-                               MODELS[DEFAULT_MODEL]["blank"], True, LOW_CONF),
+                               MODELS[DEFAULT_MODEL]["blank"], True, LOW_CONF,
+                               DEFAULT_SPEED),
         outputs=[view, table, text, run_meta],
         api_name=False,
     )
@@ -828,13 +960,24 @@ with gr.Blocks(title="土家语语音转写台", **_BLOCKS_KW) as demo:
     # MCP / HTTP API 由平台（Gradio + ModelScope）提供，界面上不展示。
     # 但公开端点必须挂在某个事件上，所以保留一组隐藏组件承载 transcribe。
     api_in = gr.Textbox(visible=False, value="")
+    # 输出密度允许传 null：null / 0.0 都走当前模型的默认值（v0.6 为 1.5）。
+    api_blank = gr.Number(value=None, visible=False)
     api_max = gr.Number(value=MAX_SEC, visible=False)
     api_out = gr.Code(visible=False)
+    # 公开接口 transcribe 固定 4 个参数，模型和输出密度都由服务端默认值决定；
+    # 三个创空间的语音输入调用它，不需要知道当前模型版本。
+    # 变速单独放在 transcribe_speed，旧客户端继续用 transcribe，互不影响。
     api_btn = gr.Button(visible=False)
     api_btn.click(transcribe,
-                  inputs=[api_in, adv_blank, adv_tone, api_max, adv_model],
+                  inputs=[api_in, api_blank, adv_tone, api_max],
                   outputs=api_out,
                   api_name="transcribe")
+    api_speed = gr.Number(value=1.0, visible=False)
+    api_speed_btn = gr.Button(visible=False)
+    api_speed_btn.click(transcribe_speed,
+                        inputs=[api_in, api_speed, api_blank, adv_tone, api_max],
+                        outputs=api_out,
+                        api_name="transcribe_speed")
 
 if __name__ == "__main__":
     # 0.0.0.0 让同一 WiFi 的手机能连本地 MCP；平台会用 GRADIO_SERVER_NAME 覆盖。
