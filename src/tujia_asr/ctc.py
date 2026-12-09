@@ -125,8 +125,8 @@ class CtcFront:
         # v0.3 在弱音与连读处过量输出 blank：held-out 上删除率 41%、输出长度只有
         # 参考的 62%。压一压 blank 的 logit 可以把「丢字」换成可校对的可疑音节，
         # 代价是替换率上升。1.0 是 SER 基本无损的拐点，1.5 更偏「宁错不删」。
-        # v0.6 的推荐值写在权重里（default_blank_bias=1.5）；未显式指定时用它，
-        # 旧权重没有这个字段，行为仍是 0.0。
+        # v0.6 / v0.7 的推荐值写在权重里（default_blank_bias=1.5）；未显式指定时
+        # 用它，旧权重没有这个字段，行为仍是 0.0。
         self.default_blank_bias = float(ck.get("default_blank_bias") or 0.0)
         env_bias = os.environ.get("TUJIA_BLANK_BIAS")
         try:
@@ -134,7 +134,7 @@ class CtcFront:
                                else float(env_bias))
         except ValueError:
             self.blank_bias = self.default_blank_bias
-        # v0.6 训练数据两端各带 >=200 ms 静音；推理必须对齐这个条件。
+        # v0.6 / v0.7 训练数据两端各带 >=200 ms 静音；推理必须对齐这个条件。
         # 旧权重没有 pad_sec，保持原样。
         self.pad_sec = float(ck.get("pad_sec") or 0.0)
         if self.arch in ("xlsr_head", "xlsr_head_tone"):
@@ -145,14 +145,15 @@ class CtcFront:
             if not str(path or "").strip():
                 raise FileNotFoundError(
                     "未找到 XLSR 编码器：请用 --encoder 或 TUJIA_XLSR 指向 "
-                    "tujia-xlsr53-v03f 目录（含 config.json）"
+                    "tujia-xlsr53-v07f（v0.7）或 v03f（v0.6/v0.4/v0.3）目录"
                 )
             self.xlsr_path = str(Path(path).expanduser())
             if not Path(self.xlsr_path).is_dir():
                 raise FileNotFoundError(
                     f"编码器目录不存在：{self.xlsr_path}\n"
-                    "下载 TujiaNLP/tujia-xlsr53-v03f（Hugging Face / ModelScope），"
-                    "再指向该目录。v0.4 / v0.6 不能用原始 XLSR-53 权重替代。"
+                    "下载 TujiaNLP/tujia-xlsr53-v07f 或 v03f（Hugging Face / "
+                    "ModelScope），再指向该目录。v0.4 / v0.6 / v0.7 不能用原始 "
+                    "XLSR-53 权重替代。"
                 )
             self.feat = Wav2Vec2FeatureExtractor.from_pretrained(self.xlsr_path)
             self.encoder = Wav2Vec2Model.from_pretrained(self.xlsr_path).to(self.device).eval()
@@ -184,7 +185,7 @@ class CtcFront:
         if not str(ckpt).strip():
             raise FileNotFoundError(
                 "未找到 CTC 权重：请用 --ckpt 或 TUJIA_CTC_CKPT 指向 "
-                "tujia-ctc-v0.6.pt（见 https://github.com/ibaibing/tujia-asr/releases）"
+                "tujia-ctc-v0.7.pt（见 https://github.com/ibaibing/tujia-asr/releases）"
             )
         ckpt = str(Path(ckpt).expanduser())
         if not Path(ckpt).is_file():

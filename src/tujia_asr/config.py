@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_FRONTEND = "ctc"
-SUPPORTED_MODEL = "tujia-ctc-v0.6"
+SUPPORTED_MODEL = "tujia-ctc-v0.7"
 
 
 @dataclass
@@ -43,7 +43,7 @@ class Settings:
     tone_bank: str = ""
     audio_root: str = ""
     audio_py: str = ""
-    # None = 未指定，使用权重自带的推荐值（v0.6 为 1.5，旧版为 0.0）。
+    # None = 未指定，使用权重自带的推荐值（v0.7 / v0.6 为 1.5，旧版为 0.0）。
     blank_bias: float | None = None
     asr_mode: str = "none"
     asr_endpoint: str = ""

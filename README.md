@@ -241,7 +241,7 @@ take precedence. See `src/tujia_asr/config.py` for the keys.
 Both expect **16 kHz mono** audio and emit one syllable per frame run. v0.2
 attaches the tone to the label, e.g. `la35`.
 
-### v0.7
+### v0.7 (shipped with `tujia-asr` 1.3.0 and later)
 
 | | |
 | --- | --- |
